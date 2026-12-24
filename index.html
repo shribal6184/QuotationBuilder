@@ -1909,6 +1909,8 @@
 
             const downloadExcel = () => {
                 const data = [];
+                const N = (v, f) => (f ? { t: 'n', v: Number(v) || 0, f } : { t: 'n', v: Number(v) || 0 });
+                const R = () => data.length + 1;
                 data.push(["QUOTATION"]);
                 data.push([]);
                 data.push(["Customer Name:", customerDetails.name]);
@@ -1920,59 +1922,84 @@
                 if (isSystemGstActive) {
                     data.push(["GST Mode:", "5% Drip System GST (Lateral + Filter)"]);
                 }
-                
+
+                let payFirst = null, payLast = null;
                 if(customerDetails.payments && customerDetails.payments.length > 0) {
                     data.push([]);
                     data.push(["PAYMENT DETAILS"]);
                     data.push(["Amount", "Txn ID", "Bank", "Date"]);
                     customerDetails.payments.forEach(p => {
-                        data.push([p.amount, p.txnId, p.bank, p.date]);
+                        if (payFirst === null) payFirst = R();
+                        payLast = R();
+                        data.push([N(parseFloat(p.amount) || 0), p.txnId, p.bank, p.date]);
                     });
                 }
-                
+
                 data.push([]);
+                data.push(["Note: Edit Rate, Qty or the % values in column C - all totals recalculate automatically."]);
                 data.push(["S.No", "Description", "Rate", "Qty", "Total"]);
 
-                categoryTotals.forEach(({cat, items, totals, effectiveCfg}) => {
+                const taxRefs = [], cgstRefs = [], sgstRefs = [], totRefs = [], summaryRows = [];
+                categoryTotals.forEach(({cat, items, effectiveCfg}) => {
                     if (items.length === 0) return;
                     data.push([cat.name.toUpperCase()]);
+                    const first = R();
                     items.forEach((item, idx) => {
-                        data.push([
-                            idx + 1,
-                            item.description,
-                            item.price,
-                            item.qty,
-                            (item.price * item.qty).toFixed(2)
-                        ]);
+                        const r = R();
+                        data.push([idx + 1, item.description, N(item.price), N(item.qty), N(item.price * item.qty, `C${r}*D${r}`)]);
                     });
-                    
-                    data.push(["", "", "", "Gross:", totals.gross.toFixed(2)]);
-                    if (effectiveCfg.d1) data.push(["", "", "", `Disc ${effectiveCfg.d1}%`, `-${totals.d1.toFixed(2)}`]);
-                    if (effectiveCfg.d2) data.push(["", "", "", `Disc ${effectiveCfg.d2}%`, `-${totals.d2.toFixed(2)}`]);
-                    if (effectiveCfg.d3) data.push(["", "", "", `Disc ${effectiveCfg.d3}%`, `-${totals.d3.toFixed(2)}`]);
-                    if (effectiveCfg.extraDisc) data.push(["", "", "", `Extra ${effectiveCfg.extraDisc}%`, `-${totals.ed.toFixed(2)}`]);
-                    if (effectiveCfg.freight) data.push(["", "", "", `Freight ${effectiveCfg.freight}%`, totals.fr.toFixed(2)]);
-                    data.push(["", "", "", "Taxable:", totals.taxVal.toFixed(2)]);
-                    data.push(["", "", "", `CGST ${(effectiveCfg.gst/2).toFixed(1)}%`, totals.cgst.toFixed(2)]);
-                    data.push(["", "", "", `SGST ${(effectiveCfg.gst/2).toFixed(1)}%`, totals.sgst.toFixed(2)]);
-                    data.push(["", "", "", "Section Total:", totals.total.toFixed(2)]);
+                    const last = R() - 1;
+                    const g = R();
+                    data.push(["", "", "", "Gross:", N(0, `SUM(E${first}:E${last})`)]);
+                    const addDisc = (pct, label) => {
+                        if (!pct) return;
+                        const r = R();
+                        data.push(["", "", N(pct), label, N(0, `-SUM(E${g}:E${r-1})*C${r}/100`)]);
+                    };
+                    addDisc(effectiveCfg.d1, "Disc % (C)");
+                    addDisc(effectiveCfg.d2, "Disc % (C)");
+                    addDisc(effectiveCfg.d3, "Disc % (C)");
+                    addDisc(effectiveCfg.extraDisc, "Extra Disc % (C)");
+                    if (effectiveCfg.freight) {
+                        const r = R();
+                        data.push(["", "", N(effectiveCfg.freight), "Freight % (C)", N(0, `SUM(E${g}:E${r-1})*C${r}/100`)]);
+                    }
+                    const tx = R();
+                    data.push(["", "", "", "Taxable:", N(0, `SUM(E${g}:E${tx-1})`)]);
+                    const cg = R();
+                    data.push(["", "", N(effectiveCfg.gst / 2), "CGST % (C)", N(0, `E${tx}*C${cg}/100`)]);
+                    const sg = R();
+                    data.push(["", "", N(effectiveCfg.gst / 2), "SGST % (C)", N(0, `E${tx}*C${sg}/100`)]);
+                    const st = R();
+                    data.push(["", "", "", "Section Total:", N(0, `E${tx}+E${cg}+E${sg}`)]);
                     data.push([]);
+                    taxRefs.push(tx); cgstRefs.push(cg); sgstRefs.push(sg); totRefs.push(st);
+                    summaryRows.push({ name: cat.name, tx });
                 });
 
                 data.push(["SUMMARY"]);
-                categoryTotals.forEach(({cat, totals}) => {
-                    if(totals.total > 0) {
-                        data.push(["", `${cat.name} Total`, "", "", totals.taxVal.toFixed(2)]);
-                    }
+                summaryRows.forEach(({name, tx}) => {
+                    data.push(["", `${name} Total`, "", "", N(0, `E${tx}`)]);
                 });
-                
-                const totalTax = categoryTotals.reduce((sum, c) => sum + c.totals.cgst + c.totals.sgst, 0);
-                data.push(["", "Total Tax (CGST+SGST)", "", "", totalTax.toFixed(2)]);
-                data.push(["", "GRAND TOTAL", "", "", grandTotal.toFixed(2)]);
+                const tt = R();
+                const taxF = [...cgstRefs, ...sgstRefs].map(x => `E${x}`).join('+') || '0';
+                data.push(["", "Total Tax (CGST+SGST)", "", "", N(0, taxF)]);
+                const gt = R();
+                data.push(["", "GRAND TOTAL", "", "", N(0, totRefs.map(x => `E${x}`).join('+') || '0')]);
+                if (payFirst !== null) {
+                    data.push(["", "Total Paid", "", "", N(0, `SUM(A${payFirst}:A${payLast})`)]);
+                    const pr = R() - 1;
+                    data.push(["", "BALANCE DUE", "", "", N(0, `E${gt}-E${pr}`)]);
+                }
 
                 const wb = XLSX.utils.book_new();
                 const ws = XLSX.utils.aoa_to_sheet(data);
-                ws['!cols'] = [ {wch: 6}, {wch: 40}, {wch: 10}, {wch: 8}, {wch: 15} ];
+                ws['!cols'] = [ {wch: 8}, {wch: 44}, {wch: 12}, {wch: 16}, {wch: 16} ];
+                const ref = XLSX.utils.decode_range(ws['!ref']);
+                for (let r = ref.s.r; r <= ref.e.r; r++) {
+                    ['C','E'].forEach(c => { const cell = ws[c + (r + 1)]; if (cell && cell.t === 'n') cell.z = '#,##0.00'; });
+                }
+                wb.Workbook = { CalcPr: { fullCalcOnLoad: true } };
                 XLSX.utils.book_append_sheet(wb, ws, "Quotation");
                 XLSX.writeFile(wb, `Quote_${(customerDetails.name || 'Draft').replace(/[^a-z0-9]/gi, '_')}.xlsx`);
             };

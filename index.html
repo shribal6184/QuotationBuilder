@@ -1399,10 +1399,10 @@
                 return (d.includes('pvc') && d.includes('pipe')) || d.includes('upvc') || d.includes('rigid pvc');
             };
 
-            // Pre-compute Taxable Values to check PVC Pipe Only share % of total indent
+            // Indent share is measured on gross (list-price) value, before discounts
             const preTaxByCat = categories.map(cat => {
                 const items = quotationItems.filter(i => getEffectiveCategoryId(i) === cat.id);
-                const { taxVal } = calculateCategory(items, cat.config);
+                const { gross: taxVal } = calculateCategory(items, cat.config);
                 return { id: cat.id, name: cat.name, isPvcPipe: isPvcPipeCategory(cat), taxVal };
             });
             const pvcPipeCatTaxVal = preTaxByCat.filter(c => c.isPvcPipe).reduce((sum, c) => sum + c.taxVal, 0);
@@ -1410,7 +1410,7 @@
             const pvcPipeFallbackTaxVal = pvcPipeCatTaxVal > 0 ? 0 : categories.reduce((sum, cat) => {
                 const matched = quotationItems.filter(i => getEffectiveCategoryId(i) === cat.id && isPvcPipeDescription(i.description));
                 if (matched.length === 0) return sum;
-                return sum + calculateCategory(matched, cat.config).taxVal;
+                return sum + calculateCategory(matched, cat.config).gross;
             }, 0);
             const pvcPipeTaxVal = pvcPipeCatTaxVal > 0 ? pvcPipeCatTaxVal : pvcPipeFallbackTaxVal;
             const totalIndentTaxVal = preTaxByCat.reduce((sum, c) => sum + c.taxVal, 0);

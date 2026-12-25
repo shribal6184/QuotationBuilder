@@ -893,6 +893,8 @@
             
             // Floating "Add Items" Window & Inline Item Config States
             const [showFloatingItems, setShowFloatingItems] = useState(false);
+            const [floatCatFilter, setFloatCatFilter] = useState([]);
+            useEffect(() => { if (showFloatingItems) setFloatCatFilter([]); }, [showFloatingItems]);
             const [selectedFloatItem, setSelectedFloatItem] = useState(null);
             const [modalForm, setModalForm] = useState({ qty: 1, rate: 0, disc: 0 });
             const [floatPos, setFloatPos] = useState({ x: 24, y: 120 });
@@ -2132,10 +2134,24 @@
                 }
             };
             
-            const filteredInv = inventory.filter(i => 
-                i.description.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                (i.code && i.code.toLowerCase().includes(searchTerm.toLowerCase()))
-            ).slice(0, 500);
+            const catOfItem = (i) => i.categoryId || (categories[0] && categories[0].id);
+            const floatCatCounts = inventory.reduce((acc, i) => { const k = catOfItem(i); acc[k] = (acc[k] || 0) + 1; return acc; }, {});
+            const floatTerm = searchTerm.trim().toLowerCase();
+            const termMatchedCatIds = floatTerm.length >= 3
+                ? categories.filter(c => (c.name || '').toLowerCase().includes(floatTerm)).map(c => c.id)
+                : [];
+            const filteredInv = inventory.filter(i => {
+                const cid = catOfItem(i);
+                if (floatCatFilter.length > 0 && !floatCatFilter.includes(cid)) return false;
+                if (!floatTerm) return true;
+                return (i.description || '').toLowerCase().includes(floatTerm) ||
+                    (i.code && String(i.code).toLowerCase().includes(floatTerm)) ||
+                    termMatchedCatIds.includes(cid);
+            }).slice(0, 500);
+            const floatCatName = (id) => (categories.find(c => c.id === id) || {}).name || '';
+            const FLOAT_CHIP_ACTIVE = { blue:'bg-blue-600 text-white border-blue-600', orange:'bg-orange-500 text-white border-orange-500', green:'bg-green-600 text-white border-green-600', purple:'bg-purple-600 text-white border-purple-600', teal:'bg-teal-600 text-white border-teal-600', indigo:'bg-indigo-600 text-white border-indigo-600', red:'bg-red-600 text-white border-red-600', pink:'bg-pink-500 text-white border-pink-500', yellow:'bg-yellow-500 text-white border-yellow-500', gray:'bg-gray-600 text-white border-gray-600' };
+            const FLOAT_DOT = { blue:'bg-blue-500', orange:'bg-orange-500', green:'bg-green-500', purple:'bg-purple-500', teal:'bg-teal-500', indigo:'bg-indigo-500', red:'bg-red-500', pink:'bg-pink-500', yellow:'bg-yellow-400', gray:'bg-gray-400' };
+            const toggleFloatCat = (id) => setFloatCatFilter(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
 
             const activeCategoryConfig = categories.find(c => c.id === activeConfigEditId);
 
@@ -2324,6 +2340,27 @@
                                 </div>
                             </div>
 
+                            {/* Category filter chips */}
+                            <div className={`px-3 pb-2 flex flex-wrap gap-1.5 overflow-y-auto shrink-0 ${darkMode ? 'bg-gray-800' : 'bg-white'}`} style={{ maxHeight: '88px' }}>
+                                <button
+                                    onClick={() => setFloatCatFilter([])}
+                                    className={`text-[10px] font-bold px-2 py-1 rounded-full border transition-colors ${floatCatFilter.length === 0 ? 'bg-slate-700 text-white border-slate-700' : (darkMode ? 'bg-gray-700 text-gray-200 border-gray-600' : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50')}`}
+                                >All ({inventory.length})</button>
+                                {categories.map(c => {
+                                    const active = floatCatFilter.includes(c.id);
+                                    return (
+                                        <button
+                                            key={c.id}
+                                            onClick={() => toggleFloatCat(c.id)}
+                                            className={`text-[10px] font-bold px-2 py-1 rounded-full border transition-colors flex items-center gap-1 ${active ? (FLOAT_CHIP_ACTIVE[c.color] || FLOAT_CHIP_ACTIVE.gray) : (darkMode ? 'bg-gray-700 text-gray-200 border-gray-600' : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50')}`}
+                                        >
+                                            {!active && <span className={`w-2 h-2 rounded-full ${FLOAT_DOT[c.color] || FLOAT_DOT.gray}`}></span>}
+                                            {(c.name || '').trim()} ({floatCatCounts[c.id] || 0})
+                                        </button>
+                                    );
+                                })}
+                            </div>
+
                             {/* Inline Selected Item Quick-Add Panel (stays inside floating window) */}
                             {selectedFloatItem && (
                                 <div className={`p-3 border-b shrink-0 animate-fade-in ${darkMode ? 'bg-blue-900/30 border-blue-800' : 'bg-blue-50 border-blue-200'}`}>
@@ -2378,7 +2415,7 @@
                                                     }`}
                                                 >
                                                     <div className="min-w-0">
-                                                        <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{item.code}</div>
+                                                        <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{item.code}{floatCatFilter.length !== 1 && floatCatName(catOfItem(item)) ? <span className="ml-1 normal-case tracking-normal font-semibold text-gray-400">{item.code ? '· ' : ''}{floatCatName(catOfItem(item)).trim()}</span> : null}</div>
                                                         <div className={`text-xs font-medium leading-tight ${isSelected ? 'text-gray-900' : (darkMode ? 'text-gray-200' : 'text-gray-800')}`}>{item.description}</div>
                                                     </div>
                                                     <div className="text-xs font-bold text-blue-500 whitespace-nowrap pl-2 pt-0.5">₹ {item.price}</div>

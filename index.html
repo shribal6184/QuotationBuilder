@@ -2062,17 +2062,33 @@
                 }
 
                 data.push([]);
-                data.push(["Note: Edit Rate, Qty or the % values in column C - all totals recalculate automatically."]);
-                data.push(["S.No", "Description", "Rate", "Qty", "Total"]);
+                data.push(["Note: Edit Rate, Qty or the % values in column C - all totals, discount, net rate and GST per item recalculate automatically."]);
+                data.push(["S.No", "Description", "Rate", "Qty", "Total", "Discount", "Net Rate", "GST", "Total Amount"]);
 
                 const taxRefs = [], cgstRefs = [], sgstRefs = [], totRefs = [], summaryRows = [];
                 categoryTotals.forEach(({cat, items, effectiveCfg}) => {
                     if (items.length === 0) return;
                     data.push([cat.name.toUpperCase()]);
                     const first = R();
+                    const gRowPre = first + items.length;
+                    const actDisc = [effectiveCfg.d1, effectiveCfg.d2, effectiveCfg.d3, effectiveCfg.extraDisc].filter(p => p);
+                    const discRowsPre = actDisc.map((_, k) => gRowPre + 1 + k);
+                    const frRowPre = effectiveCfg.freight ? gRowPre + 1 + actDisc.length : null;
+                    const txPre = gRowPre + 1 + actDisc.length + (effectiveCfg.freight ? 1 : 0);
+                    const cgPre = txPre + 1, sgPre = txPre + 2;
+                    const keepF = discRowsPre.length ? discRowsPre.map(x => `(1-C${x}/100)`).join('*') : '1';
                     items.forEach((item, idx) => {
                         const r = R();
-                        data.push([idx + 1, item.description, N(item.price), N(item.qty), N(item.price * item.qty, `C${r}*D${r}`)]);
+                        const afterDisc = `E${r}*${keepF}`;
+                        const withFr = frRowPre ? `${afterDisc}*(1+C${frRowPre}/100)` : afterDisc;
+                        const dv = item.price * item.qty;
+                        data.push([
+                            idx + 1, item.description, N(item.price), N(item.qty), N(dv, `C${r}*D${r}`),
+                            N(0, `E${r}-E${r}*${keepF}`),
+                            N(0, `IF(D${r}=0,0,(${withFr})/D${r})`),
+                            N(0, `(${withFr})*(C${cgPre}+C${sgPre})/100`),
+                            N(0, `(${withFr})*(1+(C${cgPre}+C${sgPre})/100)`)
+                        ]);
                     });
                     const last = R() - 1;
                     const g = R();
@@ -2120,10 +2136,10 @@
 
                 const wb = XLSX.utils.book_new();
                 const ws = XLSX.utils.aoa_to_sheet(data);
-                ws['!cols'] = [ {wch: 8}, {wch: 44}, {wch: 12}, {wch: 16}, {wch: 16} ];
+                ws['!cols'] = [ {wch: 8}, {wch: 44}, {wch: 12}, {wch: 16}, {wch: 16}, {wch: 14}, {wch: 14}, {wch: 14}, {wch: 16} ];
                 const ref = XLSX.utils.decode_range(ws['!ref']);
                 for (let r = ref.s.r; r <= ref.e.r; r++) {
-                    ['C','E'].forEach(c => { const cell = ws[c + (r + 1)]; if (cell && cell.t === 'n') cell.z = '#,##0.00'; });
+                    ['C','E','F','G','H','I'].forEach(c => { const cell = ws[c + (r + 1)]; if (cell && cell.t === 'n') cell.z = '#,##0.00'; });
                 }
                 wb.Workbook = { CalcPr: { fullCalcOnLoad: true } };
                 XLSX.utils.book_append_sheet(wb, ws, "Quotation");
@@ -2161,6 +2177,19 @@
             const hideStk = ((summaryLayout === 'side' || summaryLayout === 'line') && !showPreview) ? 'hidden print:table-row' : '';
             const lineMode = summaryLayout === 'line' && !showPreview;
             const lineCol = lineMode ? 'print:hidden' : 'hidden';
+            const itemCalc = (item, cfg) => {
+                const gross = (parseFloat(item.price) || 0) * (parseFloat(item.qty) || 0);
+                let v = gross;
+                const discs = [];
+                [[cfg.d1, 'Less'], [cfg.d2, 'Less'], [cfg.d3, 'Less'], [cfg.extraDisc, 'Extra']].forEach(([p, label]) => {
+                    if (p > 0) { const amt = v * p / 100; discs.push({ label, pct: p, amt }); v -= amt; }
+                });
+                const fr = v * ((cfg.freight || 0) / 100);
+                const taxable = v + fr;
+                const gst = taxable * ((cfg.gst || 0) / 100);
+                const qty = parseFloat(item.qty) || 0;
+                return { gross, discs, taxable, gst, total: taxable + gst, netRate: qty > 0 ? taxable / qty : 0 };
+            };
             const printOnly = showPreview ? "block" : "hidden print:block";
 
             // --- MAIN RENDER ---
@@ -3715,9 +3744,10 @@
                                                     <th className={`${lineMode ? 'min-w-[320px]' : ''} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Description</th>
                                                     <th className={`text-right ${lineMode ? 'w-24' : 'w-32'} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Rate</th>
                                                     <th className={`text-center ${lineMode ? 'w-20' : 'w-24'} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Qty</th>
-                                                    <th className={`text-right ${lineMode ? 'w-28' : 'w-40'} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Total</th>
+                                                    <th className={`text-right ${lineMode ? 'w-28' : 'w-40'} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>{lineMode ? 'Gross' : 'Total'}</th>
                                                     <th className={`w-8 ${editOnly}`}></th>
                                                     <th className={`text-right w-28 px-2 ${lineCol} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Discount</th>
+                                                    <th className={`text-right w-24 px-2 ${lineCol} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Net Rate</th>
                                                     <th className={`text-right w-24 px-2 ${lineCol} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>GST</th>
                                                     <th className={`text-right w-28 px-2 ${lineCol} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Total Amount</th>
                                                 </tr>
@@ -3759,7 +3789,7 @@
                                                                     </div>
                                                                 </div>
                                                             </td>
-                                                            <td colSpan="3" className={lineCol}></td>
+                                                            <td colSpan="4" className={lineCol}></td>
                                                         </tr>
                                                         {/* Items */}
                                                         {items.map((item, itemIdx) => {
@@ -3794,37 +3824,43 @@
                                                                             <button onClick={() => removeItem(realIdx)} className="text-red-400 hover:text-red-600"><Trash2 className="w-3 h-3 mx-auto" /></button>
                                                                         </div>
                                                                     </td>
-                                                                {itemIdx === 0 && (
-                                                                        <>
-                                                                            <td rowSpan={items.length} className={`${lineCol} align-top text-right px-2 py-2 border-l border-gray-100`}>
-                                                                                {[[effectiveCfg.d1, totals.d1, 'Less'], [effectiveCfg.d2, totals.d2, 'Less'], [effectiveCfg.d3, totals.d3, 'Less'], [effectiveCfg.extraDisc, totals.ed, 'Extra']].filter(x => x[0] > 0).map((x, di) => (
-                                                                                    <div key={di} className="mb-1.5">
-                                                                                        <div className="text-[10px] text-gray-500">{x[2]} {x[0]}%</div>
-                                                                                        <div className="text-xs font-bold text-red-600">-{x[1].toFixed(2)}</div>
-                                                                                    </div>
-                                                                                ))}
-                                                                                {effectiveCfg.freight > 0 && (
-                                                                                    <div className="mb-1.5">
-                                                                                        <div className="text-[10px] text-gray-500">Freight {effectiveCfg.freight}%</div>
-                                                                                        <div className="text-xs font-bold text-gray-700">+{totals.fr.toFixed(2)}</div>
-                                                                                    </div>
-                                                                                )}
-                                                                                {!(effectiveCfg.d1 > 0 || effectiveCfg.d2 > 0 || effectiveCfg.d3 > 0 || effectiveCfg.extraDisc > 0 || effectiveCfg.freight > 0) && <div className="text-xs text-gray-300">-</div>}
-                                                                            </td>
-                                                                            <td rowSpan={items.length} className={`${lineCol} align-top text-right px-2 py-2`}>
-                                                                                <div className="text-[10px] text-gray-500">GST {effectiveCfg.gst}%</div>
-                                                                                <div className="text-xs font-bold text-gray-700">{(totals.cgst + totals.sgst).toFixed(2)}</div>
-                                                                            </td>
-                                                                            <td rowSpan={items.length} className={`${lineCol} align-top text-right px-2 py-2 bg-blue-50/60`}>
-                                                                                <div className="text-[10px] text-gray-500">Section total</div>
-                                                                                <div className="text-base font-bold text-blue-700">{totals.total.toFixed(2)}</div>
-                                                                            </td>
-                                                                        </>
-                                                                    )}
+                                                                <td className={`${lineCol} ${pyClass} text-right align-top px-2 border-l border-gray-100`}>
+                                                                        {(() => { const c = itemCalc(item, effectiveCfg); return c.discs.length === 0 ? <div className="text-xs text-gray-300">-</div> : c.discs.map((x, di) => (
+                                                                            <div key={di} className="leading-tight mb-0.5">
+                                                                                <div className="text-[10px] text-gray-500">{x.label} {x.pct}%</div>
+                                                                                <div className="text-xs font-bold text-red-600">-{x.amt.toFixed(2)}</div>
+                                                                            </div>
+                                                                        )); })()}
+                                                                    </td>
+                                                                    <td className={`${lineCol} ${pyClass} text-right align-top px-2`}>
+                                                                        {(() => { const c = itemCalc(item, effectiveCfg); return (<>
+                                                                            <div className="text-[10px] text-gray-500">{effectiveCfg.freight > 0 ? `incl. freight ${effectiveCfg.freight}%` : 'after discount'}</div>
+                                                                            <div className="text-xs font-bold text-gray-800">{c.netRate.toFixed(2)}</div>
+                                                                        </>); })()}
+                                                                    </td>
+                                                                    <td className={`${lineCol} ${pyClass} text-right align-top px-2`}>
+                                                                        {(() => { const c = itemCalc(item, effectiveCfg); return (<>
+                                                                            <div className="text-[10px] text-gray-500">GST {effectiveCfg.gst}%</div>
+                                                                            <div className="text-xs font-bold text-gray-700">{c.gst.toFixed(2)}</div>
+                                                                        </>); })()}
+                                                                    </td>
+                                                                    <td className={`${lineCol} ${pyClass} text-right align-top px-2 bg-blue-50/60`}>
+                                                                        <div className="text-[10px] text-gray-500">Amount</div>
+                                                                        <div className="text-sm font-bold text-blue-700">{itemCalc(item, effectiveCfg).total.toFixed(2)}</div>
+                                                                    </td>
                                                                 </tr>
                                                             );
                                                         })}
                                                         {/* Section Totals */}
+                                                        <tr className={`${lineCol} bg-gray-50 border-b border-gray-300`}>
+                                                            <td colSpan="4" className="text-right py-1 pr-2 text-[10px] font-bold uppercase text-gray-500">Section total</td>
+                                                            <td className="text-right py-1 text-xs font-bold text-gray-700">{totals.gross.toFixed(2)}</td>
+                                                            <td></td>
+                                                            <td className="text-right py-1 px-2 text-xs font-bold text-red-600">{(totals.d1 + totals.d2 + totals.d3 + totals.ed) > 0 ? '-' + (totals.d1 + totals.d2 + totals.d3 + totals.ed).toFixed(2) : '-'}</td>
+                                                            <td className="text-right py-1 px-2 text-xs font-bold text-gray-800">{totals.taxVal.toFixed(2)}</td>
+                                                            <td className="text-right py-1 px-2 text-xs font-bold text-gray-700">{(totals.cgst + totals.sgst).toFixed(2)}</td>
+                                                            <td className="text-right py-1 px-2 text-sm font-bold text-blue-700">{totals.total.toFixed(2)}</td>
+                                                        </tr>
                                                         <tr className="print:hidden" style={(summaryLayout === 'side' && !showPreview) ? {} : { display: 'none' }}>
                                                             <td colSpan="6" className="py-2">
                                                                 <div className="grid grid-cols-2 gap-3" style={{ fontSize: '12px' }}>

@@ -110,7 +110,248 @@
 
     <div id="root" class="h-full flex flex-col"></div>
 
-    <script data-keep="1" type="text/babel">
+    <script data-keep="1" type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getFirestore, doc, collection, getDoc, getDocs, onSnapshot, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyAArsupi3xcThCJJMkMhqW8J5hdLoQQSSY",
+  authDomain: "quotationbuilder-7042b.firebaseapp.com",
+  projectId: "quotationbuilder-7042b",
+  storageBucket: "quotationbuilder-7042b.firebasestorage.app",
+  messagingSenderId: "899882802984",
+  appId: "1:899882802984:web:69845fffe9795355d8fa1d"
+};
+const ALLOWED = ["shrinivasbal@gmail.com"];
+const NAMES = ["inventory", "customerDB", "categories", "savedQuotes"];
+const CHUNK = 250000;
+
+const ls = {
+  get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }
+};
+let DEVICE = ls.get("app_sync_device");
+if (!DEVICE) { DEVICE = "d" + Math.random().toString(36).slice(2, 10); ls.set("app_sync_device", DEVICE); }
+
+const hashStr = (s) => {
+  let a = 5381, b = 52711;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = ((a * 33) ^ c) >>> 0; b = ((b * 31) + c) >>> 0; }
+  return s.length + ":" + a.toString(36) + b.toString(36);
+};
+const lastKey = (n) => "app_sync_last_" + n;
+
+const style = document.createElement("style");
+style.textContent = `
+#cloud-pill{position:fixed;left:10px;bottom:10px;z-index:9998;font:600 12px system-ui,sans-serif;background:#1e293b;color:#fff;border-radius:999px;padding:7px 12px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.3);display:flex;gap:6px;align-items:center;max-width:70vw}
+#cloud-pill .dot{width:8px;height:8px;border-radius:50%;background:#94a3b8;flex:none}
+#cloud-pill.synced .dot{background:#22c55e}#cloud-pill.syncing .dot{background:#f59e0b}
+#cloud-pill.error .dot,#cloud-pill.conflict .dot{background:#ef4444}#cloud-pill.offline .dot{background:#94a3b8}
+#cloud-menu{position:fixed;left:10px;bottom:48px;z-index:9999;background:#fff;color:#111;border-radius:10px;box-shadow:0 4px 18px rgba(0,0,0,.3);padding:6px;font:13px system-ui,sans-serif;min-width:200px}
+#cloud-menu div{padding:8px 10px;cursor:pointer;border-radius:6px}#cloud-menu div:hover{background:#f1f5f9}
+#cloud-menu .info{cursor:default;color:#64748b;font-size:11px}#cloud-menu .info:hover{background:none}
+#cloud-modal{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px;font:14px system-ui,sans-serif}
+#cloud-modal .box{background:#fff;color:#111;border-radius:12px;padding:18px;max-width:440px;width:100%}
+#cloud-modal button{display:block;width:100%;margin-top:8px;padding:10px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;font-weight:600;cursor:pointer}
+#cloud-modal button.primary{background:#2563eb;color:#fff;border-color:#2563eb}
+@media (max-width:768px){#cloud-pill{bottom:76px}#cloud-menu{bottom:114px}}
+@media print{#cloud-pill,#cloud-menu,#cloud-modal{display:none!important}}`;
+document.head.appendChild(style);
+
+const pill = document.createElement("div");
+pill.id = "cloud-pill";
+document.body.appendChild(pill);
+
+let status = "signedout", statusMsg = "", user = null;
+const setStatus = (s, msg) => {
+  status = s; statusMsg = msg || "";
+  const labels = { signedout: "Sign in to sync", syncing: "Syncing...", synced: "Synced", offline: "Offline", error: "Sync error", conflict: "Sync needs attention" };
+  pill.className = s;
+  pill.innerHTML = '<span class="dot"></span><span>' + (s === "signedout" ? "\u2601 " : "\u2601 ") + labels[s] + "</span>";
+  pill.title = statusMsg || (user ? user.email : "");
+};
+setStatus("signedout");
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+const bridgeReady = () => window.__appBridge && typeof window.__appBridge.get === "function";
+const getLocal = (n) => window.__appBridge.get(n);
+
+const downloadBackup = () => {
+  try {
+    const out = { exportedAt: new Date().toISOString(), note: "Automatic backup before cloud sync" };
+    NAMES.forEach((n) => { out[n] = JSON.parse(getLocal(n)); });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(out)], { type: "application/json" }));
+    a.download = "backup_before_sync_" + new Date().toISOString().slice(0, 10) + ".json";
+    document.body.appendChild(a); a.click(); a.remove();
+  } catch (e) { console.error(e); }
+};
+
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
+const remoteN = {};
+
+async function fetchRemote(name) {
+  const m = await getDoc(doc(db, "workspace", name));
+  if (!m.exists()) return null;
+  const meta = m.data();
+  const cs = await getDocs(collection(db, "workspace", name, "chunks"));
+  const parts = [];
+  cs.forEach((d) => { parts[Number(d.id)] = d.data().s; });
+  remoteN[name] = meta.n;
+  if (parts.length < meta.n || parts.slice(0, meta.n).some((p) => typeof p !== "string")) throw new Error("incomplete");
+  return { meta, str: parts.slice(0, meta.n).join("") };
+}
+
+async function push(name, str) {
+  const h = hashStr(str);
+  const n = Math.max(1, Math.ceil(str.length / CHUNK));
+  const batch = writeBatch(db);
+  for (let i = 0; i < n; i++) batch.set(doc(db, "workspace", name, "chunks", String(i)), { s: str.slice(i * CHUNK, (i + 1) * CHUNK) });
+  for (let i = n; i < (remoteN[name] || 0); i++) batch.delete(doc(db, "workspace", name, "chunks", String(i)));
+  batch.set(doc(db, "workspace", name), { n, hash: h, len: str.length, updatedAt: Date.now(), by: DEVICE, email: user.email });
+  await withTimeout(batch.commit(), 25000);
+  remoteN[name] = n;
+  ls.set(lastKey(name), h);
+}
+
+function pull(name, remote) {
+  window.__appBridge.set(name, remote.str);
+  ls.set(lastKey(name), remote.meta.hash);
+}
+
+const conflicts = new Set();
+const busy = {};
+
+async function reconcile(name, force) {
+  if (!user || !bridgeReady()) return;
+  if (busy[name]) { busy[name] = "again"; return; }
+  busy[name] = true;
+  try {
+    const localStr = getLocal(name);
+    const localHash = hashStr(localStr);
+    const last = ls.get(lastKey(name));
+    const remote = await fetchRemote(name);
+    if (force === "device") { await push(name, localStr); conflicts.delete(name); return; }
+    if (force === "cloud") { if (remote) pull(name, remote); conflicts.delete(name); return; }
+    if (!remote) { await push(name, localStr); return; }
+    const rh = remote.meta.hash;
+    if (rh === localHash) { ls.set(lastKey(name), rh); conflicts.delete(name); return; }
+    if (conflicts.has(name)) return;
+    if (last && rh !== last && localHash === last) { pull(name, remote); return; }
+    if (last && rh === last && localHash !== last) { await push(name, localStr); return; }
+    conflicts.add(name);
+  } finally {
+    const again = busy[name] === "again";
+    busy[name] = false;
+    if (again) setTimeout(() => reconcile(name), 300);
+  }
+}
+
+async function runAll() {
+  if (!navigator.onLine) { setStatus("offline"); return; }
+  setStatus("syncing");
+  try {
+    for (const n of NAMES) await reconcile(n);
+    if (conflicts.size) { setStatus("conflict", "Cloud and this device differ. Tap to resolve."); showConflictModal(); }
+    else setStatus("synced", "Last synced " + new Date().toLocaleTimeString());
+  } catch (e) {
+    console.error(e);
+    const msg = String(e && (e.code || e.message) || e);
+    if (!navigator.onLine || /timeout|unavailable|network/i.test(msg)) setStatus("offline", msg);
+    else setStatus("error", msg.indexOf("permission") >= 0 ? "Permission denied. Check Firestore rules and your email." : msg);
+  }
+}
+
+function showConflictModal() {
+  if (document.getElementById("cloud-modal")) return;
+  const m = document.createElement("div");
+  m.id = "cloud-modal";
+  m.innerHTML = '<div class="box"><h3 style="margin:0 0 8px;font-size:16px">Cloud data differs from this device</h3>' +
+    '<div style="color:#475569;font-size:13px">A backup file of this device\'s data is downloaded first. Choose which copy to keep for: <b>' + Array.from(conflicts).join(", ") + '</b>.</div>' +
+    '<button class="primary" id="cm-cloud">Use cloud data (replace this device)</button>' +
+    '<button id="cm-device">Use this device (replace cloud)</button>' +
+    '<button id="cm-later">Decide later</button></div>';
+  document.body.appendChild(m);
+  const close = () => m.remove();
+  const choose = async (mode) => {
+    close(); downloadBackup(); setStatus("syncing");
+    try { for (const n of Array.from(conflicts)) await reconcile(n, mode); setStatus("synced", "Last synced " + new Date().toLocaleTimeString()); }
+    catch (e) { console.error(e); setStatus("error", String(e && e.message || e)); }
+  };
+  m.querySelector("#cm-cloud").onclick = () => choose("cloud");
+  m.querySelector("#cm-device").onclick = () => choose("device");
+  m.querySelector("#cm-later").onclick = close;
+}
+
+let timer = null;
+window.__syncNotify = () => {
+  if (!user || !started) return;
+  clearTimeout(timer);
+  timer = setTimeout(async () => {
+    if (!navigator.onLine) { setStatus("offline"); return; }
+    setStatus("syncing");
+    try { for (const n of NAMES) if (!conflicts.has(n)) await reconcile(n); setStatus(conflicts.size ? "conflict" : "synced", conflicts.size ? "Tap to resolve." : "Last synced " + new Date().toLocaleTimeString()); }
+    catch (e) { console.error(e); setStatus(navigator.onLine ? "error" : "offline", String(e && (e.code || e.message) || e)); }
+  }, 1500);
+};
+
+let started = false, unsubs = [];
+async function start() {
+  for (let i = 0; i < 100 && !bridgeReady(); i++) await new Promise((r) => setTimeout(r, 200));
+  if (!bridgeReady()) { setStatus("error", "App not ready"); return; }
+  await runAll();
+  started = true;
+  unsubs.forEach((u) => u()); unsubs = [];
+  NAMES.forEach((n) => {
+    unsubs.push(onSnapshot(doc(db, "workspace", n), (snap) => {
+      if (snap.metadata.hasPendingWrites) return;
+      reconcile(n).then(() => { if (!conflicts.size && status !== "offline") setStatus("synced", "Last synced " + new Date().toLocaleTimeString()); }).catch((e) => console.error(e));
+    }, (err) => { console.error(err); setStatus("error", err.code === "permission-denied" ? "Permission denied. Check Firestore rules and your email." : String(err.message || err)); }));
+  });
+}
+
+const provider = new GoogleAuthProvider();
+provider.setCustomParameters({ prompt: "select_account" });
+async function doSignIn() {
+  try { await signInWithPopup(auth, provider); }
+  catch (e) {
+    if (e.code === "auth/popup-blocked" || e.code === "auth/operation-not-supported-in-this-environment") await signInWithRedirect(auth, provider);
+    else if (e.code !== "auth/popup-closed-by-user" && e.code !== "auth/cancelled-popup-request") { setStatus("error", e.code || e.message); alert("Sign-in failed: " + (e.code || e.message)); }
+  }
+}
+getRedirectResult(auth).catch((e) => console.error(e));
+
+onAuthStateChanged(auth, async (u) => {
+  if (u && ALLOWED.indexOf((u.email || "").toLowerCase()) < 0) {
+    alert((u.email || "This account") + " is not allowed to use cloud sync.");
+    await signOut(auth); return;
+  }
+  user = u;
+  started = false; unsubs.forEach((f) => f()); unsubs = [];
+  if (!u) { setStatus("signedout"); return; }
+  start();
+});
+
+const closeMenu = () => { const m = document.getElementById("cloud-menu"); if (m) m.remove(); };
+pill.onclick = () => {
+  if (document.getElementById("cloud-menu")) { closeMenu(); return; }
+  if (!user) { doSignIn(); return; }
+  if (status === "conflict") { showConflictModal(); return; }
+  const m = document.createElement("div");
+  m.id = "cloud-menu";
+  m.innerHTML = '<div class="info">' + user.email + '</div><div id="cmn-sync">Sync now</div><div id="cmn-bak">Download backup</div><div id="cmn-out">Sign out</div>';
+  document.body.appendChild(m);
+  m.querySelector("#cmn-sync").onclick = () => { closeMenu(); runAll(); };
+  m.querySelector("#cmn-bak").onclick = () => { closeMenu(); if (bridgeReady()) downloadBackup(); };
+  m.querySelector("#cmn-out").onclick = async () => { closeMenu(); await signOut(auth); };
+};
+window.addEventListener("online", () => { if (user && started) runAll(); });
+window.addEventListener("offline", () => { if (user) setStatus("offline"); });
+</script>
+<script data-keep="1" type="text/babel">
         const { useState, useRef, useEffect } = React;
 
         // --- SAFE STORAGE (falls back to memory when the page is sandboxed) ---
@@ -1052,6 +1293,16 @@
             useEffect(() => { safeLocal.setItem('app_customerDetails', JSON.stringify(customerDetails)); }, [customerDetails]);
             useEffect(() => { safeLocal.setItem('app_categories', JSON.stringify(categories)); }, [categories]);
             useEffect(() => { safeLocal.setItem('app_savedQuotes', JSON.stringify(savedQuotes)); }, [savedQuotes]);
+            const syncRefs = useRef({});
+            syncRefs.current = { inventory, customerDB, categories, savedQuotes };
+            useEffect(() => {
+                const setters = { inventory: setInventory, customerDB: setCustomerDB, categories: setCategories, savedQuotes: setSavedQuotes };
+                window.__appBridge = {
+                    get: (n) => JSON.stringify(syncRefs.current[n]),
+                    set: (n, s) => { if (setters[n]) setters[n](JSON.parse(s)); }
+                };
+            }, []);
+            useEffect(() => { if (window.__syncNotify) window.__syncNotify(); }, [inventory, customerDB, categories, savedQuotes]);
             useEffect(() => { safeLocal.setItem('app_autoSystemGst', JSON.stringify(autoSystemGst)); }, [autoSystemGst]);
             useEffect(() => { safeLocal.setItem('app_pvcLimitConfig', JSON.stringify(pvcLimitConfig)); }, [pvcLimitConfig]);
 
@@ -2031,6 +2282,79 @@
                 document.title = `Quotation_${safeName}`;
                 window.print();
                 document.title = oldTitle;
+            };
+
+            const loadExternalScript = (src) => new Promise((res, rej) => {
+                if (document.querySelector(`script[src="${src}"]`)) return res();
+                const s = document.createElement('script');
+                s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src));
+                document.head.appendChild(s);
+            });
+
+            const shareWhatsApp = async () => {
+                let clone = null;
+                const wasPreview = showPreview;
+                try {
+                    const waMap = loadState('app_waNumbers', {});
+                    const key = (customerDetails.code || customerDetails.name || '').trim();
+                    let num = window.prompt('Customer WhatsApp number (10 digits). Leave empty to choose the contact inside WhatsApp:', waMap[key] || '');
+                    if (num === null) return;
+                    num = num.replace(/\D/g, '');
+                    if (num.length === 10) num = '91' + num;
+                    if (key && num) { waMap[key] = num; safeLocal.setItem('app_waNumbers', JSON.stringify(waMap)); }
+
+                    toast('Preparing PDF...', 'success', 2500);
+                    if (!wasPreview) { setShowPreview(true); await new Promise(r => setTimeout(r, 700)); }
+                    await loadExternalScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+                    await loadExternalScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+
+                    const el = document.getElementById('printable-quotation');
+                    clone = el.cloneNode(true);
+                    clone.removeAttribute('id');
+                    clone.style.cssText = 'position:absolute;left:-10000px;top:0;width:21cm;padding:1cm;transform:none;box-shadow:none;background:#fff;';
+                    document.body.appendChild(clone);
+                    const canvas = await window.html2canvas(clone, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
+                    document.body.removeChild(clone); clone = null;
+
+                    const { jsPDF } = window.jspdf;
+                    const pdf = new jsPDF('p', 'mm', 'a4');
+                    const pw = 210, ph = 297;
+                    const pageH = Math.floor(canvas.width * ph / pw);
+                    let y = 0, page = 0;
+                    while (y < canvas.height) {
+                        const sl = document.createElement('canvas');
+                        sl.width = canvas.width; sl.height = Math.min(pageH, canvas.height - y);
+                        const ctx = sl.getContext('2d');
+                        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, sl.width, sl.height);
+                        ctx.drawImage(canvas, 0, y, canvas.width, sl.height, 0, 0, canvas.width, sl.height);
+                        if (page > 0) pdf.addPage();
+                        pdf.addImage(sl.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, pw, sl.height * pw / canvas.width);
+                        y += pageH; page++;
+                    }
+                    const blob = pdf.output('blob');
+                    const safeName = customerDetails.name ? customerDetails.name.trim().replace(/[^a-zA-Z0-9]/g, '_') : 'Draft';
+                    const fileName = `Quotation_${safeName}.pdf`;
+                    const msg = `Hello ${(customerDetails.name || '').trim()},\nPlease find our quotation ${customerDetails.refNo || ''} dated ${customerDetails.date || ''}.\nTotal amount: ₹${grandTotal.toFixed(2)}\n\nThank you,\nShrinivas Bal`;
+                    const file = new File([blob], fileName, { type: 'application/pdf' });
+
+                    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+                        await navigator.share({ files: [file], text: msg, title: fileName });
+                    } else {
+                        const a = document.createElement('a');
+                        a.href = URL.createObjectURL(blob); a.download = fileName;
+                        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+                        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+                        window.open(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`, '_blank');
+                        toast('PDF downloaded. Attach it in the WhatsApp chat.', 'success', 5000);
+                    }
+                } catch (e) {
+                    if (e && e.name === 'AbortError') return;
+                    console.error(e);
+                    toast('WhatsApp share failed: ' + (e && e.message ? e.message : e), 'error', 5000);
+                } finally {
+                    if (clone && clone.parentNode) clone.parentNode.removeChild(clone);
+                    if (!wasPreview) setShowPreview(false);
+                }
             };
 
             const downloadExcel = () => {
@@ -3205,6 +3529,9 @@
                                         <button onClick={handleDownloadPDF} className="flex items-center gap-1.5 bg-red-600 text-white px-3 py-1.5 rounded text-sm font-medium hover:bg-red-700 transition-colors shadow-sm" title="Print/PDF">
                                             <FileIcon className="w-4 h-4" />
                                         </button>
+                                        <button onClick={shareWhatsApp} className="flex items-center gap-1.5 bg-emerald-500 text-white px-3 py-1.5 rounded text-sm font-medium hover:bg-emerald-600 transition-colors shadow-sm" title="Share PDF on WhatsApp">
+                                            <span className="text-xs font-bold">WhatsApp</span>
+                                        </button>
                                     </div>
                                 </div>
                                 )}
@@ -3529,6 +3856,13 @@
                                                     title="Print / Save A4 PDF"
                                                 >
                                                     <FileIcon className="w-3.5 h-3.5" /> PDF
+                                                </button>
+                                                <button
+                                                    onClick={shareWhatsApp}
+                                                    className="bg-emerald-500 hover:bg-emerald-600 text-white px-2.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1 shadow-sm"
+                                                    title="Share PDF on WhatsApp"
+                                                >
+                                                    WhatsApp
                                                 </button>
                                                 <div className="relative">
                                                     <button

@@ -3565,7 +3565,7 @@
                                         </div>
                                     )}
 
-                                    <div id="printable-quotation" className={`mx-auto bg-white text-gray-800 shadow-xl min-h-[29.7cm] origin-top transition-transform duration-200 ${showPreview ? 'scale-100' : ''}`} style={{ width: '21cm', padding: '1cm' }} ref={printableRef}>
+                                    <div id="printable-quotation" className={`mx-auto bg-white text-gray-800 shadow-xl min-h-[29.7cm] origin-top transition-transform duration-200 ${showPreview ? 'scale-100' : ''}`} style={{ width: lineMode ? '32cm' : '21cm', padding: '1cm' }} ref={printableRef}>
                                         
                                         {/* Customer Header */}
                                         <div className="grid grid-cols-2 gap-8 mb-8 border-b-2 border-gray-800 pb-4">
@@ -3712,14 +3712,14 @@
                                                     text-xs uppercase tracking-wider
                                                 `}>
                                                     <th className={`text-center ${printTemplate === 'compact' ? 'py-1' : 'py-2'} w-10`}>#</th>
-                                                    <th className={`${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Description</th>
-                                                    <th className={`text-right w-32 ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Rate</th>
-                                                    <th className={`text-center w-24 ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Qty</th>
-                                                    <th className={`text-right w-40 ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Total</th>
+                                                    <th className={`${lineMode ? 'min-w-[320px]' : ''} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Description</th>
+                                                    <th className={`text-right ${lineMode ? 'w-24' : 'w-32'} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Rate</th>
+                                                    <th className={`text-center ${lineMode ? 'w-20' : 'w-24'} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Qty</th>
+                                                    <th className={`text-right ${lineMode ? 'w-28' : 'w-40'} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Total</th>
                                                     <th className={`w-8 ${editOnly}`}></th>
-                                                    <th className={`text-right w-40 px-2 ${lineCol} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Discount</th>
-                                                    <th className={`text-right w-32 px-2 ${lineCol} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>GST</th>
-                                                    <th className={`text-right w-40 px-2 ${lineCol} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Total Amount</th>
+                                                    <th className={`text-right w-28 px-2 ${lineCol} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Discount</th>
+                                                    <th className={`text-right w-24 px-2 ${lineCol} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>GST</th>
+                                                    <th className={`text-right w-28 px-2 ${lineCol} ${printTemplate === 'compact' ? 'py-1' : 'py-2'}`}>Total Amount</th>
                                                 </tr>
                                             </thead>
                                             <tbody style={{ fontSize: `${printTemplate === 'compact' ? fontSize * 0.9 : fontSize}pt` }}>
